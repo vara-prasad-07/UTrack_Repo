@@ -4,18 +4,18 @@ import './PageStyles.css';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase'; 
 import SkeletonLayout from "../components/SkeletonLayout"
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 
-// ===== BUDGET ALERT SYSTEM =====
+// ===== IMPROVED BUDGET ALERT SYSTEM =====
 const checkBudgetAlerts = async (userSpendings, userEmail) => {
-  if (!userEmail) return;
+  if (!userEmail || !userSpendings) return;
 
   const alerts = [];
   
   // Check each spending category
   Object.entries(userSpendings).forEach(([period, data]) => {
-    if (data.spent > data.budget) {
+    if (data && data.spent > data.budget && data.budget > 0) {
       const overAmount = data.spent - data.budget;
       const percentage = ((data.spent / data.budget) * 100).toFixed(1);
       
@@ -29,79 +29,71 @@ const checkBudgetAlerts = async (userSpendings, userEmail) => {
     }
   });
 
-  // Send email if there are alerts
+  // Send simplified alert if there are budget overruns
   if (alerts.length > 0) {
-    await sendBudgetAlert(userEmail, alerts);
+    await sendSimpleBudgetAlert(userEmail, alerts);
   }
 };
 
-// Using EmailJS for direct frontend email sending
-const sendBudgetAlert = async (email, alerts) => {
+// Simplified budget alert without external dependencies
+const sendSimpleBudgetAlert = async (email, alerts) => {
   try {
-    console.log('📧 Sending email to:', email);
-    console.log('⚠️ Alerts:', alerts);
+    console.log('📧 Budget Alert Summary for:', email);
+    console.log('⚠️ Budget Overruns:', alerts);
     
-    // Check if EmailJS is loaded
-    if (!window.emailjs) {
-      console.error('❌ EmailJS not loaded! Add script to index.html');
-      return;
+    // Log alert details for debugging
+    alerts.forEach(alert => {
+      console.log(`🚨 ${alert.period.toUpperCase()}: Spent ₹${alert.spent.toFixed(2)} / Budget ₹${alert.budget.toFixed(2)} (${alert.percentage}% over)`);
+    });
+    
+    // You can integrate with your preferred notification service here
+    // For now, we'll use console logging and browser notification
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      // Request permission for notifications
+      if (Notification.permission === 'granted') {
+        new Notification('UTrack Budget Alert', {
+          body: `You've exceeded ${alerts.length} budget limit(s). Check your spending!`,
+          icon: '/favicon.ico'
+        });
+      } else if (Notification.permission !== 'denied') {
+        Notification.requestPermission().then(permission => {
+          if (permission === 'granted') {
+            new Notification('UTrack Budget Alert', {
+              body: `You've exceeded ${alerts.length} budget limit(s). Check your spending!`,
+              icon: '/favicon.ico'
+            });
+          }
+        });
+      }
     }
     
-    const emailjs = window.emailjs;
-    
-    const templateParams = {
-      to_email: email,
-      from_name: 'UTrack Budget Tracker',
-      subject: '⚠️ Budget Alert - Spending Limit Exceeded',
-      message: generateEmailContent(alerts),
-      user_name: email.split('@')[0] || 'User'
-    };
-    
-    console.log('📤 Email params:', templateParams);
-    
-    const result = await emailjs.send(
-      'service_ful4uz9',    // Replace with your actual service ID
-      'template_mclzm0d',   // Replace with your actual template ID
-      templateParams,
-      'fLOITCpvOwm6RubYs'     // Replace with your actual public key
-    );
-    
-    console.log('✅ Budget alert sent successfully:', result);
+    console.log('✅ Budget alert processed successfully');
   } catch (error) {
     console.error('❌ Failed to send budget alert:', error);
   }
 };
 
-// Generate email content
-const generateEmailContent = (alerts) => {
-  let content = `🚨 BUDGET ALERT 🚨\n\nYou have exceeded your budget limits:\n\n`;
-  
-  alerts.forEach(alert => {
-    content += `📊 ${alert.period.toUpperCase()}:\n`;
-    content += `   • Spent: ₹${alert.spent.toFixed(2)}\n`;
-    content += `   • Budget: ₹${alert.budget.toFixed(2)}\n`;
-    content += `   • Over by: ₹${alert.overAmount.toFixed(2)} (${alert.percentage}%)\n\n`;
-  });
-  
-  content += `💡 Consider reviewing your expenses to stay on track!\n\nBest regards,\nUTrack Budget Tracker`;
-  return content;
-};
-
-// Rate limiting to prevent spam
-let lastAlertTime = {};
+// Simplified rate limiting - use sessionStorage instead of memory
 const shouldSendAlert = (email, alerts) => {
-  const now = Date.now();
-  const key = `${email}_${alerts.map(a => a.period).join('_')}`;
-  const lastSent = lastAlertTime[key] || 0;
-  const cooldown = 6 * 60 * 60 * 1000; // 6 hours cooldown
-  
-  if (now - lastSent > cooldown) {
-    lastAlertTime[key] = now;
-    return true;
+  try {
+    const now = Date.now();
+    const alertKey = `budget_alert_${email}_${alerts.map(a => a.period).join('_')}`;
+    const lastSent = parseInt(sessionStorage.getItem(alertKey) || '0');
+    const cooldown = 2 * 60 * 60 * 1000; // 2 hours cooldown
+    
+    if (now - lastSent > cooldown) {
+      sessionStorage.setItem(alertKey, now.toString());
+      return true;
+    }
+    
+    console.log(`⏳ Alert cooldown active for ${email}. Next alert available in ${Math.round((cooldown - (now - lastSent)) / (60 * 1000))} minutes.`);
+    return false;
+  } catch (error) {
+    console.error('Error checking alert cooldown:', error);
+    return true; // Default to allowing alerts if there's an error
   }
-  return false;
 };
-// ===== END BUDGET ALERT SYSTEM =====
+// ===== END IMPROVED BUDGET ALERT SYSTEM =====
 
 const CircularProgress = ({ percentage, color }) => {
   const radius = 18;
@@ -196,8 +188,6 @@ const ChatItem = ({ is_chat, title, description }) => {
 
 const Home = () => {
   const [userData, setUserData] = useState(null);
-  const [userBills, setUserBills] = useState(null);
-  const [htmlData, setHtmlData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [modalHtml, setModalHtml] = useState(null);
   const [chats, setChats] = useState(false);
@@ -254,29 +244,78 @@ const Home = () => {
   }
 
   function parseFlexibleDate(dateStr) {
-    if (!dateStr || typeof dateStr !== 'string') return null;
+    if (!dateStr) return null;
 
-    // Try ISO first
-    let parsed = new Date(dateStr);
-    if (!isNaN(parsed)) return parsed;
-
-    // Try DD/MM/YYYY HH:mm
-    const slashMatch = dateStr.match(/^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2}))?$/);
-    if (slashMatch) {
-      const [, dd, mm, yyyy, hh = "00", min = "00"] = slashMatch;
-      return new Date(`${yyyy}-${mm}-${dd}T${hh}:${min}:00`);
+    // Handle various timestamp formats with better error handling
+    if (typeof dateStr === 'object' && dateStr instanceof Date) {
+      return isNaN(dateStr.getTime()) ? null : dateStr;
     }
 
-    // Try DD-MM-YYYY HH:mm:ss AM/PM
-    const dashMatch = dateStr.match(/^(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+(AM|PM)$/i);
+    if (typeof dateStr === 'number') {
+      const date = new Date(dateStr);
+      return isNaN(date.getTime()) ? null : date;
+    }
+
+    if (typeof dateStr !== 'string') return null;
+
+    // Clean the string
+    dateStr = dateStr.trim();
+    if (!dateStr) return null;
+
+    // Try ISO format first (most reliable) - prefer this for consistency
+    if (dateStr.includes('T') || dateStr.includes('Z')) {
+      const isoDate = new Date(dateStr);
+      if (!isNaN(isoDate.getTime())) return isoDate;
+    }
+
+    // Try native Date parsing for common formats
+    let parsed = new Date(dateStr);
+    if (!isNaN(parsed.getTime())) {
+      // Validate reasonable dates (not too far in past/future)
+      const now = new Date();
+      const yearDiff = Math.abs(now.getFullYear() - parsed.getFullYear());
+      if (yearDiff <= 10) return parsed; // Allow 10 years range
+    }
+
+    // Try common Indian formats: DD/MM/YYYY HH:mm
+    const ddmmyyyyMatch = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+    if (ddmmyyyyMatch) {
+      const [, dd, mm, yyyy, hh = "00", min = "00", sec = "00"] = ddmmyyyyMatch;
+      const date = new Date(parseInt(yyyy), parseInt(mm) - 1, parseInt(dd), parseInt(hh), parseInt(min), parseInt(sec));
+      return isNaN(date.getTime()) ? null : date;
+    }
+
+    // Try DD-MM-YYYY HH:mm:ss AM/PM format
+    const dashMatch = dateStr.match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(AM|PM)$/i);
     if (dashMatch) {
       let [, dd, mm, yyyy, hh, min, sec, ampm] = dashMatch;
       hh = parseInt(hh);
       if (ampm.toUpperCase() === "PM" && hh !== 12) hh += 12;
       if (ampm.toUpperCase() === "AM" && hh === 12) hh = 0;
-      return new Date(`${yyyy}-${mm}-${dd}T${String(hh).padStart(2, '0')}:${min}:${sec}`);
+      const date = new Date(parseInt(yyyy), parseInt(mm) - 1, parseInt(dd), hh, parseInt(min), parseInt(sec));
+      return isNaN(date.getTime()) ? null : date;
     }
 
+    // For ambiguous formats like MM/DD/YYYY, prefer DD/MM for Indian context
+    const slashMatch = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+    if (slashMatch) {
+      const [, first, second, yyyy, hh = "00", min = "00", sec = "00"] = slashMatch;
+      // If day > 12, it's definitely DD/MM format
+      if (parseInt(first) > 12) {
+        const date = new Date(parseInt(yyyy), parseInt(second) - 1, parseInt(first), parseInt(hh), parseInt(min), parseInt(sec));
+        return isNaN(date.getTime()) ? null : date;
+      }
+      // If month > 12, it's definitely MM/DD format  
+      if (parseInt(second) > 12) {
+        const date = new Date(parseInt(yyyy), parseInt(first) - 1, parseInt(second), parseInt(hh), parseInt(min), parseInt(sec));
+        return isNaN(date.getTime()) ? null : date;
+      }
+      // Default to DD/MM for Indian context
+      const date = new Date(parseInt(yyyy), parseInt(second) - 1, parseInt(first), parseInt(hh), parseInt(min), parseInt(sec));
+      return isNaN(date.getTime()) ? null : date;
+    }
+
+    console.warn('Unable to parse date:', dateStr);
     return null;
   }
 
@@ -323,7 +362,82 @@ const Home = () => {
   }
 
   const { total, today, week, month } = calculateSpendingByTime(userBill || []);
-  console.log({ total, today, week, month });
+  
+  // Add Razorpay transactions to spending calculations
+  const razorpayTransactions = userData?.user_transactions || [];
+  const razorpaySpending = calculateRazorpaySpending(razorpayTransactions);
+  
+  // Combined spending totals
+  const combinedSpending = {
+    total: total + razorpaySpending.total,
+    today: today + razorpaySpending.today,
+    week: week + razorpaySpending.week,
+    month: month + razorpaySpending.month
+  };
+  
+  console.log('Bills spending:', { total, today, week, month });
+  console.log('Razorpay spending:', razorpaySpending);
+  console.log('Combined spending:', combinedSpending);
+
+  function calculateRazorpaySpending(transactions) {
+    if (!Array.isArray(transactions) || transactions.length === 0) {
+      return { total: 0, today: 0, week: 0, month: 0 };
+    }
+
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() - now.getDay()); // Start of week (Sunday)
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    let total = 0, today = 0, week = 0, month = 0;
+
+    transactions.forEach(transaction => {
+      // Handle various amount formats
+      let amount = 0;
+      if (typeof transaction.amount === 'number') {
+        amount = transaction.amount;
+      } else if (typeof transaction.amount === 'string') {
+        const parsed = parseFloat(transaction.amount.match(/\d+(\.\d+)?/)?.[0] || 0);
+        amount = parsed;
+      }
+
+      if (isNaN(amount) || amount <= 0) return;
+
+      // Handle various date formats
+      let transactionDate = null;
+      if (transaction.createdAt) {
+        if (transaction.createdAt instanceof Date) {
+          transactionDate = transaction.createdAt;
+        } else if (typeof transaction.createdAt === 'string' || typeof transaction.createdAt === 'number') {
+          transactionDate = new Date(transaction.createdAt);
+        }
+      } else if (transaction.timestamp) {
+        transactionDate = new Date(transaction.timestamp);
+      }
+
+      if (!transactionDate || isNaN(transactionDate.getTime())) return;
+
+      total += amount;
+
+      // Today
+      if (transactionDate >= todayStart && transactionDate <= now) {
+        today += amount;
+      }
+
+      // This week
+      if (transactionDate >= weekStart && transactionDate <= now) {
+        week += amount;
+      }
+
+      // This month
+      if (transactionDate >= monthStart && transactionDate <= now) {
+        month += amount;
+      }
+    });
+
+    return { total, today, week, month };
+  }
 
   function calculateTotalSpending(userbill) {
     return userbill.reduce((sum, bill) => {
@@ -350,20 +464,20 @@ const Home = () => {
   }
 
   const data = {
-    This_Month: { spent: month, budget: budget, percentage: parseInt((month / budget) * 100) },
-    This_week: { spent: week, budget: parseInt((budget) / 4), percentage: parseInt((week / 4) / (budget / 4) * 100) },
-    Today: { spent: today, budget: parseInt((budget) / 30), percentage: parseInt((today / 30) / (budget / 30) * 100) },
-    overall: { spent: total, budget: budget, percentage: parseInt((total / budget) * 100) }
+    This_Month: { spent: combinedSpending.month, budget: budget, percentage: Math.round((combinedSpending.month / budget) * 100) },
+    This_week: { spent: combinedSpending.week, budget: Math.round(budget / 4), percentage: Math.round((combinedSpending.week / (budget / 4)) * 100) },
+    Today: { spent: combinedSpending.today, budget: Math.round(budget / 30), percentage: Math.round((combinedSpending.today / (budget / 30)) * 100) },
+    overall: { spent: combinedSpending.total, budget: budget, percentage: Math.round((combinedSpending.total / budget) * 100) }
   };
 
-  const userSpendings = {
-    today: { spent: today, budget: parseInt((budget) / 30) },
-    this_week: { spent: week, budget: parseInt((budget) / 4) },
-    this_month: { spent: month, budget: budget },
-    overall: { spent: total, budget: budget }
-  }
+  const userSpendings = useMemo(() => ({
+    today: { spent: combinedSpending.today, budget: Math.round(budget / 30) },
+    this_week: { spent: combinedSpending.week, budget: Math.round(budget / 4) },
+    this_month: { spent: combinedSpending.month, budget: budget },
+    overall: { spent: combinedSpending.total, budget: budget }
+  }), [combinedSpending.today, combinedSpending.week, combinedSpending.month, combinedSpending.total, budget]);
 
-  const updateUserSpendings = async () => {
+  const updateUserSpendings = useCallback(async () => {
     try {
       const userRef = doc(db, "users", useruid);
       await updateDoc(userRef, {
@@ -377,7 +491,7 @@ const Home = () => {
       console.log('📊 User spendings:', userSpendings);
       
       if (user?.email) {
-        const exceededBudgets = Object.entries(userSpendings).filter(([_, data]) => data.spent > data.budget);
+        const exceededBudgets = Object.entries(userSpendings).filter(([, data]) => data.spent > data.budget);
         console.log('⚠️ Exceeded budgets:', exceededBudgets);
         
         if (exceededBudgets.length > 0 && shouldSendAlert(user.email, exceededBudgets)) {
@@ -390,14 +504,17 @@ const Home = () => {
     } catch (error) {
       console.error("❌ Error updating userspendings:", error);
     }
-  };
+  }, [useruid, userSpendings]);
 
-  // Call updateUserSpendings when data is ready
+  // Call updateUserSpendings when data is ready (including Razorpay transactions)
   useEffect(() => {
-    if (userData && useruid && budget) {
-      updateUserSpendings();
-    }
-  }, [userData, useruid, budget, total, today, week, month]);
+    const updateData = async () => {
+      if (userData && useruid && budget) {
+        await updateUserSpendings();
+      }
+    };
+    updateData();
+  }, [userData, useruid, budget, combinedSpending.total, combinedSpending.today, combinedSpending.week, combinedSpending.month, updateUserSpendings]);
 
   console.log(budgetObject)
   if (loading) return <SkeletonLayout />;
@@ -455,6 +572,36 @@ const Home = () => {
               )}
             </div>
           </div>
+
+          {/* Recent Razorpay Transactions */}
+          {Array.isArray(userData?.user_transactions) && userData.user_transactions.length > 0 && (
+            <div className="mb-8">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-medium">Recent payments</h2>
+                <a href="/transactions" className="text-gray-400 text-sm hover:text-white transition-colors">
+                  view all
+                </a>
+              </div>
+              <div className="flex gap-3 overflow-x-auto pb-2 hide-scrollbar">
+                {userData.user_transactions.slice(0, 5).map((transaction, index) => (
+                  <div key={index} className="bg-gray-700 p-4 rounded-lg flex flex-col items-center justify-between min-w-[120px] max-w-[140px]">
+                    <div className="text-xs text-gray-200 mb-1 whitespace-nowrap">Payment</div>
+                    <div className="text-sm font-semibold mb-2 text-blue-400">
+                      ₹{parseFloat(transaction.amount).toFixed(2)}
+                    </div>
+                    <div className="text-xs text-gray-400 mb-2 text-center">
+                      {new Date(transaction.createdAt).toLocaleDateString()}
+                    </div>
+                    <div className={`text-xs px-2 py-1 rounded-full ${
+                      transaction.status === 'captured' ? 'bg-green-500/20 text-green-400' : 'bg-yellow-500/20 text-yellow-400'
+                    }`}>
+                      {transaction.status}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Modal */}
           {modalHtml && (
